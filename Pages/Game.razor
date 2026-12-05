@@ -1,0 +1,176 @@
+@page "/"
+@using CrimsonSurvivors.Game
+@inject IJSRuntime JS
+@implements IDisposable
+
+<PageTitle>Crimson Survivors</PageTitle>
+
+<canvas id="gameCanvas"></canvas>
+
+@if (_engine.Phase == GamePhase.Start)
+{
+    <div class="overlay">
+        <h1 class="title">CRIMSON SURVIVORS</h1>
+        <p class="subtitle">Survive the night. Your weapons fire on their own — you just move.</p>
+        <p class="controls">Move: WASD / Arrow keys / touch drag</p>
+        <button class="bigbtn" @onclick="StartGame">▶ Start</button>
+    </div>
+}
+else if (_engine.Phase == GamePhase.LevelUp)
+{
+    <div class="overlay">
+        <h2 class="levelup">LEVEL UP!</h2>
+        <p class="subtitle">Choose an upgrade</p>
+        <div class="choices">
+            @for (int i = 0; i < _engine.CurrentChoices.Count; i++)
+            {
+                var idx = i;
+                var c = _engine.CurrentChoices[idx];
+                <button class="choice" @onclick="() => _engine.ApplyChoice(idx)">
+                    <span class="choice-title">@c.Title</span>
+                    <span class="choice-desc">@c.Desc</span>
+                </button>
+            }
+        </div>
+    </div>
+}
+else if (_engine.Phase == GamePhase.GameOver)
+{
+    <div class="overlay">
+        <h1 class="title gameover">YOU DIED</h1>
+        <p class="stats">Survived: @_engine.TimerText</p>
+        <p class="stats">Kills: @_engine.Kills &nbsp;•&nbsp; Level: @_engine.Level</p>
+        <button class="bigbtn" @onclick="StartGame">↻ Play Again</button>
+    </div>
+}
+
+@code {
+    private readonly GameEngine _engine = new();
+    private DotNetObjectReference<Game>? _ref;
+    private GamePhase _lastPhase = GamePhase.Start;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _ref = DotNetObjectReference.Create(this);
+            await JS.InvokeVoidAsync("crimson.start", _ref);
+        }
+    }
+
+    private void StartGame() => _engine.StartGame();
+
+    [JSInvokable]
+    public async Task OnFrame(double dt, double moveX, double moveY, double vw, double vh)
+    {
+        _engine.ViewW = (float)vw;
+        _engine.ViewH = (float)vh;
+        _engine.Tick((float)dt, (float)moveX, (float)moveY);
+
+        var frame = BuildFrame();
+        try { await JS.InvokeVoidAsync("crimson.draw", frame); } catch { /* shutting down */ }
+
+        if (_engine.Phase != _lastPhase)
+        {
+            _lastPhase = _engine.Phase;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private FrameDto BuildFrame()
+    {
+        float hw = _engine.ViewW / 2f, hh = _engine.ViewH / 2f;
+        float px = _engine.PlayerX, py = _engine.PlayerY;
+        float margin = 120f;
+
+        var enemies = new List<float>(_engine.Enemies.Count * 5);
+        foreach (var e in _engine.Enemies)
+        {
+            float sx = e.X - px + hw, sy = e.Y - py + hh;
+            if (sx < -margin || sy < -margin || sx > _engine.ViewW + margin || sy > _engine.ViewH + margin) continue;
+            enemies.Add(sx); enemies.Add(sy); enemies.Add(e.Radius);
+            enemies.Add((float)(int)e.Kind);
+            enemies.Add(Math.Clamp(e.Hp / e.MaxHp, 0f, 1f));
+        }
+
+        var projectiles = new List<float>(_engine.Projectiles.Count * 2);
+        foreach (var p in _engine.Projectiles)
+        {
+            projectiles.Add(p.X - px + hw);
+            projectiles.Add(p.Y - py + hh);
+        }
+
+        var blades = new List<float>();
+        foreach (var (bx, by) in _engine.BladePositions())
+        {
+            blades.Add(bx - px + hw);
+            blades.Add(by - py + hh);
+        }
+
+        var gems = new List<float>(_engine.Gems.Count * 3);
+        foreach (var g in _engine.Gems)
+        {
+            float sx = g.X - px + hw, sy = g.Y - py + hh;
+            if (sx < -margin || sy < -margin || sx > _engine.ViewW + margin || sy > _engine.ViewH + margin) continue;
+            gems.Add(sx); gems.Add(sy); gems.Add(g.Big ? 1f : 0f);
+        }
+
+        var texts = new List<float>(_engine.Texts.Count * 5);
+        foreach (var t in _engine.Texts)
+        {
+            texts.Add(t.X - px + hw);
+            texts.Add(t.Y - py + hh);
+            texts.Add(t.Value);
+            texts.Add(t.Crit ? 1f : 0f);
+            texts.Add(Math.Clamp(t.Life / t.MaxLife, 0f, 1f));
+        }
+
+        var aura = _engine.GetWeapon(WeaponKind.HolyAura);
+
+        return new FrameDto
+        {
+            CamX = px,
+            CamY = py,
+            Elapsed = _engine.Elapsed,
+            FaceX = _engine.FacingX,
+            FaceY = _engine.FacingY,
+            Invuln = _engine.InvulnTimer > 0f,
+            AuraRadius = aura?.Radius ?? 0f,
+            Enemies = enemies.ToArray(),
+            Projectiles = projectiles.ToArray(),
+            Blades = blades.ToArray(),
+            Gems = gems.ToArray(),
+            Texts = texts.ToArray(),
+            Timer = _engine.TimerText,
+            Level = _engine.Level,
+            XpFrac = _engine.XpNeeded > 0 ? Math.Clamp((float)_engine.Xp / _engine.XpNeeded, 0f, 1f) : 0f,
+            HpFrac = Math.Clamp(_engine.PlayerHp / _engine.PlayerMaxHp, 0f, 1f),
+            Kills = _engine.Kills,
+            EnemyCount = _engine.Enemies.Count
+        };
+    }
+
+    private sealed class FrameDto
+    {
+        public float CamX { get; set; }
+        public float CamY { get; set; }
+        public float Elapsed { get; set; }
+        public float FaceX { get; set; }
+        public float FaceY { get; set; }
+        public bool Invuln { get; set; }
+        public float AuraRadius { get; set; }
+        public float[] Enemies { get; set; } = Array.Empty<float>();
+        public float[] Projectiles { get; set; } = Array.Empty<float>();
+        public float[] Blades { get; set; } = Array.Empty<float>();
+        public float[] Gems { get; set; } = Array.Empty<float>();
+        public float[] Texts { get; set; } = Array.Empty<float>();
+        public string Timer { get; set; } = "00:00";
+        public int Level { get; set; }
+        public float XpFrac { get; set; }
+        public float HpFrac { get; set; }
+        public int Kills { get; set; }
+        public int EnemyCount { get; set; }
+    }
+
+    public void Dispose() => _ref?.Dispose();
+}
